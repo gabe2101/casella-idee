@@ -1,0 +1,9 @@
+{
+  "id": "casella-idee",
+  "name": "Casella Idee",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.7",
+  "description": "Ritira dalla casella personale le idee cifrate e le aggiunge alla nota Idee.",
+  "author": "Casella",
+  "isDesktopOnly": false
+}
