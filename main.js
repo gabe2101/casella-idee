@@ -1,6 +1,6 @@
 /* Plugin per Obsidian. Ritira dalla casella:
    - le idee cifrate scritte nella chat -> "Brain dump/2026-12-17.md", una nota al giorno;
-   - i problemi e le idee sull'app -> "Idee per l'app/Da sistemare.md", con la spunta quando sono risolti.
+   - i problemi e le idee sull'app -> "Idee per l'app/Da sistemare.md": spuntati quando sono risolti, riscritti se cambiano, tolti se eliminati.
    Non manda mai niente fuori: legge, decifra qui e, solo dopo aver salvato la nota, toglie l'idea dalla casella.
    Indirizzo e codice restano su questo dispositivo (saveLocalStorage), non nei file del vault. */
 const {Plugin, PluginSettingTab, Setting, Notice, requestUrl, normalizePath} = require("obsidian");
@@ -17,16 +17,29 @@ const giornoOk = g => /^\d{4}-\d\d-\d\d$/.test(g), giornoBreve = g => { if(!gior
 const etichetta = s => { const t = String(s || "").trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, ""); return t && !/^\d+$/.test(t) ? " #" + t : ""; };
 const riga = t => String(t).replace(/\s+/g, " ").trim(), inFondo = (nota, t) => { const p = nota.replace(/\s+$/, ""); return (p ? p + "\n" : "") + t + "\n"; };
 const aggiungi = (nota, gruppo) => inFondo(nota, gruppo.idee.map(i => "- " + riga(i.testo) + etichetta(i.sezione)).join("\n"));
-// segnalazioni: una casella a testa, riconosciuta dal codice in fondo alla riga (^app-…). Risolta = spunta
-function segna(nota, problemi, visti){
-  let t = nota; const fatti = new Set(visti);
-  for(const p of problemi){
-    const fine = " ^" + p.numero, ok = p.stato === "risolto";
-    if(!fatti.has(p.numero)){ if(!t.includes(fine)) t = inFondo(t, "- [" + (ok ? "x" : " ") + "] " + riga(p.titolo) + " · " + [p.genere === "idea" ? "idea" : "problema", giornoBreve(p.giorno)].filter(Boolean).join(", ") + fine + String(p.descrizione || "").split("\n").filter(x => x.trim()).map(x => "\n    - " + riga(x)).join("")); fatti.add(p.numero); }
-    if(ok && !fatti.has(p.numero + ":ok")){ t = t.split("\n").map(l => l.endsWith(fine) ? l.replace("- [ ]", "- [x]") : l).join("\n"); fatti.add(p.numero + ":ok"); }
-  }
-  return {nota:t, visti:[...fatti].slice(-600)};
+// segnalazioni: una casella a testa, riconosciuta dal codice in fondo alla riga (^app-…). Risolta = spunta, eliminata = tolta, rev = riscritta
+const voce = (p, x) => "- [" + (x ? "x" : " ") + "] " + riga(p.titolo) + " · " + [p.genere === "idea" ? "idea" : "problema", giornoBreve(p.giorno)].filter(Boolean).join(", ") + " ^" + p.numero + String(p.descrizione || "").split("\n").filter(x => x.trim()).map(x => "\n    - " + riga(x)).join("");
+// riga che finisce con fine + righe indentate sotto: f(riga vecchia) dà il testo nuovo (null = via). Riga non trovata = nota invariata
+function blocco(t, fine, f){
+  const l = t.split("\n"), i = l.findIndex(x => x.endsWith(fine)); if(i < 0) return null; let j = i + 1; while(j < l.length && /^[ \t]/.test(l[j])) j++;
+  const n = f(l[i]); return [...l.slice(0, i), ...(n == null ? [] : [n]), ...l.slice(j)].join("\n");
 }
+function segna(nota, problemi, visti){
+  let t = nota, nuove = 0, tolte = 0; const fatti = new Set(visti);
+  for(const p of problemi){
+    const fine = " ^" + p.numero, ok = p.stato === "risolto", via = p.stato === "eliminato", rev = Number(p.rev) || 0, kr = p.numero + ":r" + rev;
+    if(!fatti.has(p.numero)){   // mai scritta: se è già eliminata non compare proprio
+      if(via) fatti.add(p.numero + ":via"); else if(!t.includes(fine)){ t = inFondo(t, voce(p, ok)); nuove++; }
+      fatti.add(p.numero); if(rev) fatti.add(kr);
+    }
+    if(rev && !via && !fatti.has(kr)){ t = blocco(t, fine, l => voce(p, ok || /^- \[[xX]\]/.test(l))) ?? t; fatti.add(kr); }
+    if(ok && !fatti.has(p.numero + ":ok")){ t = t.split("\n").map(l => l.endsWith(fine) ? l.replace("- [ ]", "- [x]") : l).join("\n"); fatti.add(p.numero + ":ok"); }
+    if(via && !fatti.has(p.numero + ":via")){ const n = blocco(t, fine, () => null); if(n != null){ t = n; tolte++; } fatti.add(p.numero + ":via"); }
+  }
+  return {nota:t, visti:[...fatti].slice(-1500), nuove, tolte};
+}
+// c'è qualcosa da fare sulla nota? (stesse chiavi di segna)
+const novita = (pr, visti) => pr.some(p => { const rev = Number(p.rev) || 0; return !visti.has(p.numero) || (p.stato === "risolto" && !visti.has(p.numero + ":ok")) || (p.stato === "eliminato" && !visti.has(p.numero + ":via")) || (rev > 0 && p.stato !== "eliminato" && !visti.has(p.numero + ":r" + rev)); });
 
 module.exports = class CasellaIdee extends Plugin {
   async onload(){
@@ -44,7 +57,7 @@ module.exports = class CasellaIdee extends Plugin {
   }
   // parla = l'ha chiesto l'utente: risponde sempre. Altrimenti dice qualcosa solo se arrivano idee o se il codice è sbagliato
   async ritira(parla){
-    if(this.inCorso) return; this.inCorso = true; let nuove = 0, segnalate = 0;
+    if(this.inCorso) return; this.inCorso = true; let nuove = 0, segnalate = 0, tolte = 0;
     const errori = {rete:"Casella: sei senza rete, riprovo dopo.", indirizzo:"Casella: l'indirizzo non è giusto.", casella:"Casella: non risponde, riprovo dopo.", codice:"Casella: il codice non è giusto."};
     try{
       const c = this.conf(); if(!c.indirizzo || !c.codice){ if(parla) new Notice("Casella: mancano indirizzo e codice. Mettili nelle impostazioni del plugin."); return; }
@@ -59,12 +72,13 @@ module.exports = class CasellaIdee extends Plugin {
       }
       if(nuove) new Notice((nuove === 1 ? "1 idea nuova" : nuove + " idee nuove") + " in Brain dump");
       const pr = (await this.chiedi(c.indirizzo + "/problemi")).problemi || [], gia = this.app.loadLocalStorage(K_APP) || [], visti = new Set(gia);
-      if(pr.some(p => !visti.has(p.numero) || (p.stato === "risolto" && !visti.has(p.numero + ":ok")))){
-        segnalate = pr.filter(p => !visti.has(p.numero)).length; let dopo = gia;
-        await this.nota(APP, t => { const s = segna(t, pr, gia); dopo = s.visti; return s.nota; }); this.app.saveLocalStorage(K_APP, dopo);
+      if(novita(pr, visti)){
+        let dopo = gia;
+        await this.nota(APP, t => { const s = segna(t, pr, gia); dopo = s.visti; segnalate = s.nuove; tolte = s.tolte; return s.nota; }); this.app.saveLocalStorage(K_APP, dopo);
         if(segnalate) new Notice((segnalate === 1 ? "1 segnalazione" : segnalate + " segnalazioni") + " in Idee per l'app");
+        if(tolte) new Notice((tolte === 1 ? "1 segnalazione tolta" : tolte + " segnalazioni tolte") + " da Idee per l'app");
       }
-      if(chiuse) throw new Error("codice"); if(parla && !nuove && !segnalate) new Notice("Casella: collegata, nessuna idea nuova.");
+      if(chiuse) throw new Error("codice"); if(parla && !nuove && !segnalate && !tolte) new Notice("Casella: collegata, nessuna idea nuova.");
     }catch(e){ if(parla || e.message === "codice") new Notice(errori[e.message] || "Casella: non riesco a salvare la nota."); }
     finally{ this.inCorso = false; }
   }
@@ -87,4 +101,4 @@ class Pagina extends PluginSettingTab {
     }));
   }
 }
-module.exports.prove = {aggiungi, segna, indirizzo, etichetta};
+module.exports.prove = {aggiungi, segna, novita, indirizzo, etichetta};

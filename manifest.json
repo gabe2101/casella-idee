@@ -1,9 +1,9 @@
 {
   "id": "casella-idee",
   "name": "Casella Idee",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.8.7",
-  "description": "Ritira dalla casella personale le idee cifrate (Brain dump) e le segnalazioni sull'app (Idee per l'app).",
+  "description": "Ritira dalla casella personale le idee cifrate (Brain dump) e le segnalazioni sull'app (Idee per l'app): le spunta, le riscrive o le toglie quando cambiano.",
   "author": "Casella",
   "isDesktopOnly": false
 }
